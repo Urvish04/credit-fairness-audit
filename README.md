@@ -1,136 +1,117 @@
 # Robust Fairness Audit of Credit Approval Models
 
-**TL;DR:** Audited Logistic Regression and Random Forest for demographic bias on the German Credit dataset. An initial single-split finding — Random Forest showing a larger disparate impact than Logistic Regression on the "young" subgroup (DIR 0.93 → 0.89) — did not survive statistical stress-testing. Multi-seed resampling and bootstrapped confidence intervals both show the effect is within noise at this sample size (N=47). The result is not a novel discovery; it is a concrete demonstration of a known but frequently ignored risk: **single-split fairness metrics on small subgroups are statistically unstable and require a stability check before being reported as a finding.**
+**TL;DR:** Audited Logistic Regression (LR) and Random Forest (RF) for demographic bias on the German Credit dataset using a leakage-free preprocessing pipeline. An initial single-split finding (seed 42) — Random Forest appearing to widen disparate impact on the "young" subgroup relative to Logistic Regression (DIR `0.874 → 0.842`) — **collapsed and reversed direction under statistical stress-testing**. Across 50 stratified train/test splits, RF actually averaged a *higher* DIR than LR (`0.879` vs. `0.841`), and a 2,000-resample paired bootstrap on the seed-42 test set produced a 95% CI for ΔDIR (`RF − LR`) of **`[-0.211, 0.149]`**, comfortably bracketing zero. This repository is a concrete demonstration of a known model-risk failure mode: single-split fairness metrics on small subgroups (`N = 47`) are statistically unstable and require stability validation before being reported or mitigated.
+
+---
 
 ## Motivation
 
-Model risk management guidance — most notably the Federal Reserve/OCC's *Supervisory Guidance on Model Risk Management* (SR 11-7) — requires that model outputs, including fairness and bias metrics, be validated for stability before being used in decisioning. Most introductory fairness projects report a single DIR or demographic-parity number and stop there. This project demonstrates why that single number is not sufficient evidence on its own: **does the metric survive resampling**, or does it evaporate under a stability check? That question — not the audit's headline numbers — is the point of this repository.
+Model risk management standards — notably the Federal Reserve / OCC **Supervisory Guidance on Model Risk Management (SR 11-7)** — require that model outputs and validation metrics be tested for stability before informing business or compliance decisions. Introductory fairness audits typically compute a single Disparate Impact Ratio (DIR) on one train/test split and declare a model "fair" or "biased." This project tests whether that single-split conclusion survives resampling, separating **train/test + refit variance** from **pure test-set sampling variance**.
+
+---
 
 ## Dataset
 
-[German Credit Data](https://www.openml.org/d/31) (`credit-g`) via OpenML — 1,000 loan applicants, binary target (good/bad credit risk).
+**German Credit Data (`credit-g`)** via OpenML (`dataset_id=31`) — 1,000 loan applicants with a binary credit-risk target (`700 good`, `300 bad`).
 
-Protected attributes extracted from raw fields:
-- **Sex** — parsed from `personal_status` (e.g. "male single", "female div/dep/mar")
-- **Age group** — binarized at age 25 (young / old), per convention in fairness literature for this dataset
-- **Foreign worker status** — excluded from subgroup analysis (37 "no" values across the full dataset — too imbalanced to audit)
+**Protected attributes extracted from raw fields:**
+* **Sex:** Parsed from `personal_status` (`690 male`, `310 female`).
+* **Age group:** Binarized at age 25 (`851 old`, `149 young`), per convention in fairness literature for this benchmark.
+* **Foreign worker status:** Excluded from subgroup auditing (`963 yes`, `37 no` — too imbalanced for reliable holdout testing).
 
-All protected attributes were excluded from model training features (blind training); reattached only at evaluation time for the audit.
+All protected attributes and raw source columns (`personal_status`, `age`, `foreign_worker`) are dropped prior to training (**blind training**), verified via an explicit `assert` check, and reattached strictly at evaluation time.
 
-## Pipeline
-
-```
-German Credit Dataset (OpenML)
-        │
-        ▼
-Protected Attribute Extraction        (sex, age_group)
-        │
-        ▼
-Blind Feature Encoding                (protected attributes dropped from X)
-        │
-        ▼
-Baseline Model Training               (Logistic Regression, 70/30 split)
-        │
-        ▼
-Fairness Audit vs. EEOC 4/5ths Rule   (approval rate, FNR, DIR per subgroup)
-        │
-        ▼
-Model Comparison                      (Random Forest, identical split)
-        │
-        ▼
-Multi-Seed Robustness Check           (5 independent splits)
-        │
-        ▼
-Bootstrapped Confidence Intervals     (1,000 resamples, test-set predictions)
-        │
-        ▼
-fairlearn Verification                (cross-check manual DIR calculations)
-```
+---
 
 ## Method
 
-1. **Baseline model** — Logistic Regression, 70/30 stratified split. Verified no protected/derived attribute leaked into training features via feature inspection (not accuracy alone).
-2. **Fairness audit** — Approval rate, false negative rate, and Disparate Impact Ratio (DIR) computed per subgroup on the test set, against the EEOC "four-fifths rule" (DIR < 0.80 = adverse impact).
-3. **Model comparison** — Random Forest trained on the identical split to test whether a non-linear model changes fairness characteristics.
-4. **Multi-seed robustness check** — Both models re-evaluated across 5 independent splits (`random_state` = 42, 100, 2026, 777, 99). This captures variance from **both** the train/test split *and* re-fitting the model — i.e., "would this conclusion hold if I trained again on different data?"
-5. **Bootstrapped confidence intervals** — 1,000 resamples with replacement drawn from the fitted models' test-set predictions, used to compute exact 95% CIs and empirical violation rates for DIR. This isolates **pure test-set sampling variance** — i.e., "given this exact trained model, how much does the DIR estimate wobble just from which 47 people happened to land in the test set?" It's a narrower, complementary question to the multi-seed check, not a repeat of it.
-6. **Verification** — Manual calculations cross-checked against `fairlearn.metrics.demographic_parity_difference` — exact agreement confirmed.
+1. **Leakage-free preprocessing & training:** Split raw features (`70/30` stratified on target) *before* fitting a `ColumnTransformer` (`StandardScaler` for numeric features + `OneHotEncoder` for categoricals) inside a scikit-learn `Pipeline`. This prevents train/test data leakage and resolves solver convergence issues in Logistic Regression.
+2. **Single-split fairness audit (seed 42):** Computed predictive performance (Accuracy, ROC-AUC, overall approval rate) alongside subgroup **Approval Rate**, **False Negative Rate (FNR)**, and **Disparate Impact Ratio (DIR)** benchmarked against the U.S. EEOC "four-fifths rule" (`DIR < 0.80` signals potential adverse impact).
+3. **Formal verification (`fairlearn`):** Cross-checked manual calculations directly against both `fairlearn.metrics.demographic_parity_ratio` and `fairlearn.metrics.demographic_parity_difference` for both models and both protected attributes.
+4. **50-split stability check (model + split variance):** Re-split and re-fitted both pipelines across 50 independent stratified splits (`random_state = 0..49`) to measure how much the young-subgroup DIR fluctuates due to data partitioning and model re-estimation.
+5. **Paired bootstrap confidence intervals (pure test-set sampling variance):** Held the seed-42 trained models fixed and drew 2,000 resamples with replacement from the test set using identical resample indices for both models. Computed 95% empirical percentile CIs for LR DIR, RF DIR, empirical EEOC `< 0.80` violation rates, and the **paired difference** `ΔDIR = DIR_RF − DIR_LR`.
+
+---
 
 ## Results
 
-**Single-split baseline (seed 42).** DIR is expressed relative to the majority/reference group, so Male and Old are the reference points (DIR = 1.00 by definition) — they are not missing data.
+### 1. Predictive Performance (Seed 42 Holdout, N = 300)
 
-| Metric | Male | Female | Old | Young |
-|---|---|---|---|---|
-| Test-set N | 204 | 96 | 253 | 47 |
-| Approval rate (LR) | 77.94% | 73.96% | 77.47% | 72.34% |
-| DIR — Logistic Regression | 1.00 (ref) | 0.95 | 1.00 (ref) | 0.93 |
-| DIR — Random Forest | 1.00 (ref) | 0.96 | 1.00 (ref) | 0.89 |
+| Model | Accuracy | ROC-AUC | Overall Approval Rate |
+| :--- | :---: | :---: | :---: |
+| **Logistic Regression** | 73.67% | 0.769 | 76.33% |
+| **Random Forest** | 74.67% | 0.775 | 81.33% |
 
-**Initial (single-split) observation:** RF appeared to increase disparate impact on the young subgroup relative to LR (DIR 0.93 → 0.89) — suggestive of the model amplifying an age-related proxy signal. This observation is addressed, and shown not to hold, below.
+### 2. Single-Split Fairness Audit (Seed 42)
 
-![DIR Variance Chart](https://github.com/Urvish04/credit-fairness-audit/blob/main/dir_variance_chart.png?raw=true)
+DIR is computed relative to the majority reference group (`Male` and `Old`, set to `1.000` by definition).
+
+| Subgroup (Test N) | LR Approval | LR FNR | LR DIR | RF Approval | RF FNR | RF DIR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Male** (`N = 204`) | 78.43% | 12.93% | 1.000 (ref) | 82.84% | 9.52% | 1.000 (ref) |
+| **Female** (`N = 96`) | 71.88% | 17.46% | 0.916 | 78.12% | 11.11% | 0.943 |
+| **Old** (`N = 253`) | 77.87% | 12.50% | 1.000 (ref) | 83.40% | 7.61% | 1.000 (ref) |
+| **Young** (`N = 47`) | 68.09% | 26.92% | 0.874 | 70.21% | 26.92% | 0.842 |
+
+**Initial single-split illusion:** On seed 42 alone, both models clear the `0.80` EEOC threshold, while Random Forest appears to worsen disparate impact on young applicants (`DIR 0.874 → 0.842`, `ΔDIR = −0.032`). Notice also that both models share an identical `26.92%` False Negative Rate for young creditworthy applicants — more than double the FNR of older applicants.
+
+---
 
 ## Statistical Robustness
 
-**1. Multi-seed variance (model + split variance).** Re-running both models across 5 seeds shows the young-subgroup DIR swings by roughly the same magnitude as the effect originally attributed to model choice:
+### 1. Multi-Split Variance (50 Stratified Splits — Model + Split Variance)
 
-- Logistic Regression: range 0.828–0.944 (std ≈ 0.049)
-- Random Forest: range 0.852–0.951 (std ≈ 0.038)
+Re-running both models across 50 independent `70/30` stratified splits reverses the seed-42 conclusion:
 
-A 0.04-point difference between two models means very little when each model's own DIR estimate moves by ~0.05 just from re-splitting the data.
+| Model (50 Splits, Young vs. Old) | Mean DIR | Std Dev | Range (`Min – Max`) | % of Splits with `DIR < 0.80` |
+| :--- | :---: | :---: | :---: | :---: |
+| **Logistic Regression** | 0.841 | 0.089 | `0.669 – 1.058` | 34.0% |
+| **Random Forest** | 0.879 | 0.071 | `0.731 – 1.048` | 18.0% |
+| **Split Difference (`RF − LR`)** | **+0.038** | 0.073 | — | RF `<` LR in **30.0%** of splits |
 
-**2. Bootstrap variance and empirical violation rate (pure sampling variance).** Holding the trained models fixed and resampling only the test-set predictions (N=1,000 iterations) gives the following for the young subgroup:
+Across 50 splits, each model's DIR fluctuates with a standard deviation of `0.07–0.09` — more than twice the `0.032` gap observed on seed 42. Worse, seed 42 was an unrepresentative draw: RF actually had a *higher* mean DIR than LR (`+0.038`) and fell below the `0.80` threshold in 18% of splits compared to 34% for LR.
 
-| Model | 95% CI | Mean | % of iterations with DIR < 0.80 |
-|---|---|---|---|
-| Logistic Regression | 0.762 – 1.110 | 0.937 | 12.1% |
-| Random Forest | 0.744 – 1.056 | 0.899 | 9.5% |
+![DIR Variance Chart](dir_variance_chart.png)
 
-These intervals overlap substantially, and both models cross the EEOC 0.80 threshold in a non-trivial share of resamples — meaning either model could be flagged as "adverse impact" or "compliant" depending on which 47 people happened to be in the test set, independent of any model-training variance at all.
+### 2. Paired Bootstrap Confidence Intervals (2,000 Resamples — Test-Set Variance)
 
-Both bootstrap distributions are **right-skewed rather than normal** — the mean is pulled upward by infrequent, high-DIR outlier resamples. This is a known characteristic of bootstrapped ratio metrics on small subgroups (the denominator can occasionally be very small, producing large ratio spikes) and explains why a normal approximation from the CI alone understates the true violation rate: the empirical 12.1% figure for LR is higher than a Gaussian approximation using the same mean and CI width would predict, because the skew concentrates extra density in the lower (sub-0.80) tail.
+Holding the seed-42 models fixed and resampling the 300 test applicants with identical indices for both models isolates pure sampling uncertainty:
 
-![Bootstrap Distribution Chart](https://github.com/Urvish04/credit-fairness-audit/blob/main/bootstrap_distribution_chart.png?raw=true)
+| Metric (Young vs. Old, Seed 42 Test Set) | Bootstrap Mean | 95% Percentile CI | % of Resamples `< 0.80` |
+| :--- | :---: | :---: | :---: |
+| **Logistic Regression DIR** | 0.877 | `[0.698, 1.045]` | 20.4% |
+| **Random Forest DIR** | 0.842 | `[0.675, 1.004]` | 30.9% |
+| **Paired Difference (`RF DIR − LR DIR`)** | **−0.035** | **`[-0.211, 0.149]`** | Crosses `0.00`: **Yes** |
 
-**3. Verification.** `fairlearn.metrics.demographic_parity_difference` (Sex = 0.0398, Age = 0.0513) exactly matched manual calculations — ruling out implementation error as a source of the observed instability.
+Both models' 95% CIs span over `0.32` DIR units and dip well below `0.80` — meaning either model can appear compliant or trigger an EEOC adverse-impact flag purely from which 47 young applicants land in the holdout set. Directly testing the paired difference confirms the gap between models is statistically indistinguishable from zero (`95% CI: [-0.211, 0.149]`).
+
+![Bootstrap Distribution Chart](bootstrap_distribution_chart.png)
+
+### 3. Implementation Verification (`fairlearn`)
+
+Manual DIR and demographic parity difference calculations matched `fairlearn.metrics.demographic_parity_ratio` and `fairlearn.metrics.demographic_parity_difference` to floating-point precision (`atol=1e-9`) across both models and both attributes:
+* **LR:** Sex ratio `0.9164` / diff `0.0656`; Age ratio `0.8744` / diff `0.0978`
+* **RF:** Sex ratio `0.9430` / diff `0.0472`; Age ratio `0.8419` / diff `0.1319`
+
+---
 
 ## Discussion
 
-Two independent variance checks — one capturing model re-training + re-splitting, the other capturing pure test-set resampling — arrive at the same conclusion from different angles: the RF-vs-LR fairness gap does not survive resampling. At N=47, the Disparate Impact Ratio is not a stable estimate for either model; a single unlucky (or lucky) split can make a linear model look fairer, or less fair, than a non-linear one purely by chance, and roughly 1 in 10 resamples for either model crosses the regulatory threshold on sampling noise alone. The correct audit conclusion isn't "Random Forest is more biased" — it's that **this subgroup's sample size cannot support that conclusion**, and any fairness metric reported from a single train/test split, without a stability check, is liable to produce a false conclusion in either direction. This is a demonstration of a known model-risk failure mode, consistent with the validation standards set out in SR 11-7, applied concretely to a fairness-metric context.
+Two complementary stability tests — 50-split refitting and 2,000-resample paired bootstrapping — demonstrate that the seed-42 comparison between Logistic Regression and Random Forest is an artifact of small-sample variance (`N = 47`). A single split not only misstates the magnitude of disparity, it can invert which model appears fairer.
+
+**Why bias mitigation was deliberately omitted:** Post-processing threshold adjustments or reweighting were intentionally *not* applied here. When the confidence interval for disparate impact spans from `0.68` to `1.04` and the paired model difference cannot be distinguished from zero, fitting mitigation parameters on 47 test rows risks overfitting sampling noise and degrading calibration without reducing true systemic bias. In an SR 11-7 validation workflow, the correct remediation at this stage is **expanding subgroup sample size or pooling evaluation windows** before intervening on model thresholds.
+
+---
 
 ## Limitations
 
-- **Small-N bootstrap constraint.** Bootstrapping itself is not immune to the small-sample problem it's used to diagnose — resampling from a 47-row subgroup produces a CI, and a violation rate, that are themselves noisy estimates. Using the standard sample-size formula for a proportion (n ≈ z²p(1−p)/E², z=1.96, p≈0.75, E=0.05), a stable estimate with a ±0.05 margin of error at this approval rate would need a minority subgroup of roughly **N ≈ 290–300** — more than 6x the 47 available here. This is a constraint on what conclusions the data can support, not a flaw introduced by the analysis.
-- **Generalizability.** German Credit is a widely-used academic benchmark from 1994, not a production lending dataset — the finding describes a methodological failure mode (small-N fairness metrics are unreliable), not a real-world lending outcome. It should not be read as "fairness audits don't work," only as "fairness audits need adequate subgroup N to work."
-- Fairness metrics used (DIR, demographic parity, FNR gap) are outcome-based; no causal claims are made about the source of disparity.
+* **Small-N bootstrap ceiling & sample-size lower bound:** Bootstrapping diagnoses small-sample noise but cannot eliminate it when resampling from only 47 rows. Using the standard single-proportion formula ($n \approx z^2 p(1-p)/E^2$ with $z=1.96$, $p \approx 0.70$, $E=0.05$) yields a **lower bound** of roughly $N \approx 320$ young applicants just to estimate a single subgroup approval rate within $\pm 0.05$. Because DIR is a **ratio of two noisy proportions**, achieving $\pm 0.05$ precision on DIR itself requires an even larger subgroup sample.
+* **Uncalibrated operating points:** At the default `0.50` probability cutoff, RF approves `81.33%` of applicants versus `76.33%` for LR. Production fair-lending comparisons typically align models at a common overall approval rate or risk cutoff.
+* **Benchmark scope:** German Credit is a 1994 academic dataset; results illustrate a methodological validation risk rather than production lending behavior. Metrics reported (DIR, FNR) are observational and make no causal claims.
+
+---
 
 ## Reproducibility
 
 ```bash
 pip install -r requirements.txt
-```
-
-Open `credit_fairness_audit.ipynb` in Jupyter or Google Colab and run cells top to bottom. Expected runtime: under 2 minutes (no GPU required). Section 1 confirms data load (1,000 rows); Section 3 baseline accuracy should land at ~74–75%; Section 4 reproduces the subgroup tables above; Section 5 reproduces the bootstrap CIs and violation rates.
-
-## Stack
-
-`Python` · `pandas` · `scikit-learn` · `fairlearn` · `matplotlib` · `Google Colab`
-
-## Repository structure
-
-```
-.
-├── credit_fairness_audit.ipynb
-├── bootstrap_distribution_chart.png
-├── dir_variance_chart.png
-├── requirements.txt
-└── README.md
-```
-
-## References
-
-- Hofmann, H. German Credit Data. UCI Machine Learning Repository / OpenML (dataset id 31).
-- Weerts, H. et al. Fairlearn: Assessing and Improving Fairness of AI Systems. Microsoft, 2023.
-- U.S. Equal Employment Opportunity Commission. Uniform Guidelines on Employee Selection Procedures — the "four-fifths rule."
-- Board of Governors of the Federal Reserve System / Office of the Comptroller of the Currency. *Supervisory Guidance on Model Risk Management* (SR 11-7), 2011.
