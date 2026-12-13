@@ -1,6 +1,7 @@
-pandas
-numpy
-scikit-learn
-fairlearn
-matplotlib
-openml
+numpy==2.2.6
+pandas==2.3.3
+scikit-learn==1.7.2
+fairlearn==0.14.0
+scipy==1.15.3
+matplotlib>=3.8
+notebook>=7.0
