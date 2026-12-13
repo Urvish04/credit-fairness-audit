@@ -4,16 +4,6 @@ An empirical fairness audit of **Logistic Regression** and **Random Forest** cre
 
 ---
 
-## Audit Setup & Methodology
-
-- **Dataset & Subgroup Split:** Evaluates all `1,000` applicants in the German Credit dataset (`149` under age 25; `851` aged 25 and older), where the ground-truth good-credit base rate is **70.0%** (`700/1,000`).
-- **Pipeline & Seed Aggregation:** Preprocessing (`StandardScaler` for numeric columns, `OneHotEncoder` for categorical columns) is fit inside each training fold of a `scikit-learn` `Pipeline` during Stratified 10-Fold CV (`n_splits=10, shuffle=True`). Models use `LogisticRegression(max_iter=1000, random_state=seed)` and `RandomForestClassifier(n_estimators=200, random_state=seed, n_jobs=-1)`. Out-of-fold predicted probabilities are averaged across **5 seeds** (`42, 7, 123, 2024, 99`) before thresholding.
-- **Why Out-of-Fold Evaluation:** A single train/test split evaluates only a small subset of applicants under age 25. Out-of-fold predictions across Stratified 10-Fold CV evaluate all **149** young applicants (`88` actual good-credit cases) out-of-sample.
-- **Approval-Matched Thresholding:** Empirical quantile thresholds (`0.581` for LR; `0.598` for RF) are applied to the 5-seed averaged OOF probabilities so both models approve exactly **70.0%** of applicants, isolating subgroup disparity from overall approval-rate differences.
-- **Fairness Through Unawareness & Proxy Signal:** Raw `age` is excluded from training features (`X`) and used only for post-hoc auditing. Remaining features (such as `credit_history`, housing, employment, and savings) still carry strong age signal: a 10-fold CV `LogisticRegression` classifier predicting `age < 25` from `X` achieves **0.804** OOF ROC-AUC.
-
----
-
 ## Key Findings
 
 1. **Model ranking on Disparate Impact Ratio (DIR) is statistically unresolved:** At a matched **70.0%** approval rate on 5-seed averaged OOF probabilities, Logistic Regression yields a DIR of **0.832** (95% CI: `[0.715, 0.948]`) versus **0.811** (95% CI: `[0.695, 0.929]`) for Random Forest ($\Delta\text{DIR} = -0.021$, 95% CI: `[-0.114, +0.072]`). Because `N = 149` for applicants under 25, flipping one young applicant shifts DIR by roughly `0.01`, so the `0.02` gap is only about **2 applicants**—and seed-level DIRs also overlap (`0.789–0.811` for LR vs. `0.788–0.842` for RF).
@@ -23,6 +13,8 @@ An empirical fairness audit of **Logistic Regression** and **Random Forest** cre
 ---
 
 ## Results Summary
+
+Metrics below use out-of-fold probability predictions averaged across **5 seeds** (`42, 7, 123, 2024, 99`) of **Stratified 10-Fold Cross-Validation** across all **1,000** applicants (`149` under age 25; `851` aged 25 and older).
 
 ![Matched 70% Approval DIR](Chart_DIR_Comparison.png)
 ![False Negative Rate by Age Group](Chart_FNR_Comparison.png)
@@ -35,7 +27,7 @@ An empirical fairness audit of **Logistic Regression** and **Random Forest** cre
 | **Logistic Regression (OOF Matched)** | 70.0% | 59.7% (`89/149`) | 71.8% (`611/851`) | **0.832** `[0.715, 0.948]` | 0.790 |
 | **Random Forest (OOF Matched)** | 70.0% | 58.4% (`87/149`) | 72.0% (`613/851`) | **0.811** `[0.695, 0.929]` | 0.795 |
 
-- **Default `0.50` cutoff comparison:** At the default `0.50` threshold on OOF probabilities, LR approves **76.9%** (`acc = 0.757`, young `66.4%`, older `78.7%`, `DIR = 0.844`) and RF approves **82.8%** (`acc = 0.776`, young `73.2%`, older `84.5%`, `DIR = 0.866`).
+- **Thresholding & default `0.50` cutoff comparison:** Empirical quantile thresholds (`0.581` for LR; `0.598` for RF) were chosen on the averaged OOF probabilities so both models approve exactly **70.0%** of applicants (note that `1/149` is `0.67%` in the young group, so a `0.02` DIR difference corresponds to roughly 2 applicants). At the default `0.50` cutoff on OOF probabilities, LR approves **76.9%** (`acc = 0.757`, young `66.4%`, older `78.7%`, `DIR = 0.844`) and RF approves **82.8%** (`acc = 0.776`, young `73.2%`, older `84.5%`, `DIR = 0.866`).
 - **Model vs. baseline DIR ($\text{DIR}_{\text{model}} - \text{DIR}_{\text{baseline}}$):** **+0.011** (95% CI: `[-0.134, +0.147]`) for LR and **-0.011** (95% CI: `[-0.151, +0.119]`) for RF—no detectable shift (`±0.14` CI).
 - **Cross-check:** Manual DIR calculations (`P(Ŷ=1 | age < 25) / P(Ŷ=1 | age >= 25)`) match `fairlearn.metrics.demographic_parity_ratio` (`0.832` and `0.811`).
 - **Classification accuracy & base-rate context:** At the matched `70.0%` threshold, LR achieves **74.2%** accuracy (`ROC-AUC = 0.790`) and RF achieves **75.8%** accuracy (`ROC-AUC = 0.795`). Because `70.0%` of applicants are good credit in the dataset, always predicting approval already gives **70.0%** accuracy—a modest ~4–6 percentage-point gain over the base rate.
@@ -63,10 +55,14 @@ Conditioning on actual good-credit applicants (`y = 1`, `N = 88` young vs. `N = 
 
 ---
 
-## Governance & Regulatory Context
+## Methodology & Governance Context
 
-- **Four-fifths (`0.80`) heuristic:** Originating from EEOC employment guidelines, the `0.80` ratio serves here only as a rough screening benchmark, not a legal credit rule. Because the dataset's own good-credit ratio is `0.821` with wide sampling uncertainty around `0.80`, comparing model DIR against the `0.821` baseline is more direct than treating `0.80` as a pass/fail threshold.
-- **Model risk management (SR 11-7):** Guidance such as SR 11-7 emphasizes conceptual soundness, validation, and ongoing outcomes monitoring rather than specific fairness formulas. Pairing approval parity checks with false-negative error rates highlights disparate rejection risk among creditworthy applicants.
+- **Pipeline & Seed Aggregation:** Preprocessing (`StandardScaler` for numeric columns, `OneHotEncoder` for categorical columns) is fit inside each training fold of a `scikit-learn` `Pipeline` during Stratified 10-Fold CV (`n_splits=10, shuffle=True`). Models use `LogisticRegression(max_iter=1000, random_state=seed)` and `RandomForestClassifier(n_estimators=200, random_state=seed, n_jobs=-1)`. Out-of-fold predicted probabilities are averaged across the 5 seeds (`42, 7, 123, 2024, 99`) before applying the quantile threshold.
+- **Fairness Through Unawareness & Age Proxy Signal:** Raw `age` is excluded from training features (`X`) and used only for post-hoc auditing. Features in `X` (such as `credit_history`—past credit/repayment status in German Credit—along with housing, employment, and savings fields) correlate with age: a 10-fold CV `LogisticRegression` classifier predicting `age < 25` from `X` achieves **0.804** OOF ROC-AUC, alongside the existing `0.821` ground-truth label disparity.
+- **Why Out-of-Fold Evaluation:** A single train/test split evaluates only a small subset of applicants under age 25. Out-of-fold predictions across Stratified 10-Fold CV evaluate all **149** young applicants (`88` actual good-credit cases) out-of-sample.
+- **Regulatory & Heuristic Framing:**
+  - The **four-fifths (`0.80`) rule** comes from EEOC guidelines and serves here only as a rough screening heuristic, not a legal credit rule. Because the dataset's own good-credit ratio is `0.821` with wide sampling uncertainty around `0.80`, comparing model DIR against the `0.821` baseline is more direct than treating `0.80` as a pass/fail threshold.
+  - Under model risk management principles such as **SR 11-7** (which emphasizes conceptual soundness, validation, and ongoing outcomes monitoring rather than specific fairness formulas), pairing disparity checks with false-negative error rates helps highlight disparate rejection risk among creditworthy applicants.
 
 ---
 
@@ -83,6 +79,17 @@ Conditioning on actual good-credit applicants (`y = 1`, `N = 88` young vs. `N = 
 
 ### Dependencies (`requirements.txt`)
 
-```text
-numpy==2.2.6
-pandas==2
+    numpy==2.2.6
+    pandas==2.3.3
+    scikit-learn==1.7.2
+    fairlearn==0.14.0
+    scipy
+    matplotlib
+    notebook
+
+### Quickstart
+
+    git clone https://github.com/Urvish04/credit-fairness-audit.git
+    cd credit-fairness-audit
+    pip install -r requirements.txt
+    jupyter notebook credit_fairness_audit.ipynb                                           
