@@ -15,9 +15,9 @@ Model risk management standards — notably the Federal Reserve / OCC **Supervis
 **German Credit Data (`credit-g`)** via OpenML (`dataset_id=31`) — 1,000 loan applicants with a binary credit-risk target (`700 good`, `300 bad`).
 
 **Protected attributes extracted from raw fields:**
-* **Sex:** Parsed from `personal_status` (`690 male`, `310 female`).
-* **Age group:** Binarized at age 25 (`851 old`, `149 young`), per convention in fairness literature for this benchmark.
-* **Foreign worker status:** Excluded from subgroup auditing (`963 yes`, `37 no` — too imbalanced for reliable holdout testing).
+- **Sex:** Parsed from `personal_status` (`690 male`, `310 female`).
+- **Age group:** Binarized at age 25 (`851 old`, `149 young`), per convention in fairness literature for this benchmark.
+- **Foreign worker status:** Excluded from subgroup auditing (`963 yes`, `37 no` — too imbalanced for reliable holdout testing).
 
 All protected attributes and raw source columns (`personal_status`, `age`, `foreign_worker`) are dropped prior to training (**blind training**), verified via an explicit `assert` check, and reattached strictly at evaluation time.
 
@@ -89,29 +89,4 @@ Both models' 95% CIs span over `0.32` DIR units and dip well below `0.80` — me
 
 ### 3. Implementation Verification (`fairlearn`)
 
-Manual DIR and demographic parity difference calculations matched `fairlearn.metrics.demographic_parity_ratio` and `fairlearn.metrics.demographic_parity_difference` to floating-point precision (`atol=1e-9`) across both models and both attributes:
-* **LR:** Sex ratio `0.9164` / diff `0.0656`; Age ratio `0.8744` / diff `0.0978`
-* **RF:** Sex ratio `0.9430` / diff `0.0472`; Age ratio `0.8419` / diff `0.1319`
-
----
-
-## Discussion
-
-Two complementary stability tests — 50-split refitting and 2,000-resample paired bootstrapping — demonstrate that the seed-42 comparison between Logistic Regression and Random Forest is an artifact of small-sample variance (`N = 47`). A single split not only misstates the magnitude of disparity, it can invert which model appears fairer.
-
-**Why bias mitigation was deliberately omitted:** Post-processing threshold adjustments or reweighting were intentionally *not* applied here. When the confidence interval for disparate impact spans from `0.68` to `1.04` and the paired model difference cannot be distinguished from zero, fitting mitigation parameters on 47 test rows risks overfitting sampling noise and degrading calibration without reducing true systemic bias. In an SR 11-7 validation workflow, the correct remediation at this stage is **expanding subgroup sample size or pooling evaluation windows** before intervening on model thresholds.
-
----
-
-## Limitations
-
-* **Small-N bootstrap ceiling & sample-size lower bound:** Bootstrapping diagnoses small-sample noise but cannot eliminate it when resampling from only 47 rows. Using the standard single-proportion formula ($n \approx z^2 p(1-p)/E^2$ with $z=1.96$, $p \approx 0.70$, $E=0.05$) yields a **lower bound** of roughly $N \approx 320$ young applicants just to estimate a single subgroup approval rate within $\pm 0.05$. Because DIR is a **ratio of two noisy proportions**, achieving $\pm 0.05$ precision on DIR itself requires an even larger subgroup sample.
-* **Uncalibrated operating points:** At the default `0.50` probability cutoff, RF approves `81.33%` of applicants versus `76.33%` for LR. Production fair-lending comparisons typically align models at a common overall approval rate or risk cutoff.
-* **Benchmark scope:** German Credit is a 1994 academic dataset; results illustrate a methodological validation risk rather than production lending behavior. Metrics reported (DIR, FNR) are observational and make no causal claims.
-
----
-
-## Reproducibility
-
-```bash
-pip install -r requirements.txt
+Manual DIR and demographic parity difference calculations matched `fairlearn.metrics.demographic_parity_ratio` and `fairlearn.metrics.demographic_parity_difference` to floating-point precision (
